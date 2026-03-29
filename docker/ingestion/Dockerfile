@@ -1,8 +1,8 @@
 FROM python:3.12-slim
 
-COPY docker/ingestion/requirements.txt .
+COPY pyproject.toml .
 
 RUN pip install uv
-RUN uv pip install --system -r requirements.txt
+RUN uv sync --group ingestion
 
 COPY ingestion/ ./ingestion/

@@ -1,0 +1,24 @@
+[project]
+name = "marketflow"
+version = "0.1.0"
+description = "Stock market analytics pipeline"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+airflow = [
+    "apache-airflow==2.9.0",
+    "yfinance>=1.2.0",
+    "pandas>=3.0.1",
+]
+ingestion = [
+    "boto3>=1.42.78",
+    "psycopg2-binary>=2.9.11",
+    "yfinance>=1.2.0",
+    "pandas>=3.0.1",
+]
+dev = [
+    "pytest",
+    "ruff",
+]
