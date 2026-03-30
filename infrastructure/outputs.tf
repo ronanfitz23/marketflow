@@ -13,3 +13,7 @@ output "airflow_ecr_url" {
 output "ingestion_ecr_url" {
     value = aws_ecr_repository.marketflow_ingestion.repository_url
 }
+
+output "bastion_public_ip" {
+  value = aws_instance.bastion_instance.public_ip
+}
