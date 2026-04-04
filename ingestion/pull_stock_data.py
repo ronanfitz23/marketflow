@@ -3,84 +3,91 @@ import os
 import boto3
 import pandas as pd
 import yfinance as yf
-import psycopg2
 
-from datetime import datetime
+from sqlalchemy import create_engine, text
+from datetime import datetime, timedelta
 from dotenv import load_dotenv
 
 load_dotenv()
 
-def pull_stock_data(ticker: str) -> pd.DataFrame:
-    data = yf.download(
-        tickers=ticker,
-        period="30d",
-        interval="1d"
-    )
+
+def pull_stock_data(ticker: str, date: datetime) -> pd.DataFrame:
+    today = date.date()
+    yesterday = today - timedelta(days=1)
+    data = yf.download(tickers=ticker, start=yesterday, end=today)
     data.columns = data.columns.droplevel(1)
     return data
 
-def upload_to_s3(df: pd.DataFrame, ticker: str) -> None:
-    s3_client = boto3.client('s3')
+
+def create_s3_path(ticker: str, date: datetime) -> str:
+    key = f"raw/stocks/symbol={ticker}/year={date.year}/month={date.month:02d}/day={date.day:02d}/data.parquet"
+
+    return key
+
+
+def load_to_s3(ticker: str, date: datetime) -> None:
+    s3_client = boto3.client("s3")
+
+    df = pull_stock_data(ticker=ticker, date=date)
 
     buffer = io.BytesIO()
-    df.to_parquet(buffer, index=True)
+    df.to_parquet(path=buffer, index=True)
     buffer.seek(0)
 
-    today = datetime.today()
-    print(type(today))
-    print(today)
+    bucket_name = os.environ.get(key="S3_BUCKET_NAME")
+    if not bucket_name:
+        raise ValueError("S3_BUCKET_NAME environment variable is not set")
+
+    key = create_s3_path(ticker=ticker, date=date)
+    s3_client.upload_fileobj(buffer, bucket_name, key)
+    print(f"File uploaded to {bucket_name}/{key} completed")
+
+
+def load_from_s3_to_rds(ticker: str, date: datetime) -> None:
+    s3_client = boto3.client("s3")
+    key = create_s3_path(ticker=ticker, date=date)
     bucket_name = os.environ.get("S3_BUCKET_NAME")
     if not bucket_name:
         raise ValueError("S3_BUCKET_NAME environment variable is not set")
 
-    key = f"raw/stocks/symbol={ticker}/year={today.year}/month={today.month:02d}/day={today.day:02d}/data.parquet"
-    s3_client.upload_fileobj(buffer, bucket_name, key)
+    obj = s3_client.get_object(Bucket=bucket_name, Key=key)
+    df = pd.read_parquet(io.BytesIO(obj["Body"].read()))
+    df["ticker"] = ticker
 
-def load_to_rds(df: pd.DataFrame, ticker: str) -> None:
     try:
-        conn = psycopg2.connect(
-            host=os.environ.get("DB_HOST"),
-            port=os.environ.get("DB_PORT"),
-            dbname=os.environ.get("DB_NAME"),
-            user=os.environ.get("DB_USER"),
-            password=os.environ.get("DB_PASSWORD")
+        db_url = (
+            f"postgresql+psycopg2://"
+            f"{os.environ.get('DB_USER')}:{os.environ.get('DB_PASSWORD')}"
+            f"@{os.environ.get('DB_HOST')}:{os.environ.get('DB_PORT')}"
+            f"/{os.environ.get('DB_NAME')}"
         )
+        engine = create_engine(db_url)
+        conn = engine.connect()
     except Exception as e:
         raise ConnectionError(f"Database connection failed: {e}")
-    
-    cur = conn.cursor()
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS stg_stock_prices (
-            date DATE,
-            ticker VARCHAR(10),
-            volume BIGINT,
-            open NUMERIC,
-            close NUMERIC,
-            high NUMERIC,
-            low NUMERIC,
-            PRIMARY KEY (date, ticker)
-        );
-    """)
-    conn.commit()
-    
+
     try:
-        for row in df.itertuples():
-            cur.execute("""
-                INSERT INTO stg_stock_prices 
-                    (date, ticker, volume, open, close, high, low) 
-                    VALUES (%s, %s, %s, %s, %s, %s, %s)
-            """, (row.Index, ticker, row.Volume, row.Open, row.Close, row.High, row.Low))
+        conn.execute(
+            text("""
+            INSERT INTO raw_stock_prices (date, ticker, open, high, low, close, volume)
+            VALUES (:date, :ticker, :open, :high, :low, :close, :volume)
+            ON CONFLICT (date, ticker) DO NOTHING
+        """),
+            df.to_dict(orient="records"),
+        )
         conn.commit()
+        print(f"Loaded {ticker} data for {date.date()} into RDS")
     except Exception as e:
         conn.rollback()
-        raise RuntimeError(f"Error inserting data: {e}")
+        raise RuntimeError(f"Error inserting to the DB: {e}")
     finally:
-        conn.close() 
+        conn.close()
 
-def main():
-    df = pull_stock_data("AAPL")
-    upload_to_s3(df, "AAPL")
-    load_to_rds(df, "AAPL")
+
+def main(ticker: str, date: datetime):
+    load_to_s3(ticker=ticker, date=date)
+    load_to_rds(ticker=ticker, date=date)
+
 
 if __name__ == "__main__":
-    main()
+    main(ticker="AAPL", date=datetime.today())
